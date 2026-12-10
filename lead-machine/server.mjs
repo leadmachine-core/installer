@@ -220,14 +220,16 @@ async function fetchRemote(urlStr, options = {}) {
         ok: res.ok,
         status: res.status,
         text: () => res.text(),
-        json: () => res.json().catch(() => null)
+        json: () => res.json().catch(() => null),
+        arrayBuffer: () => res.arrayBuffer()
       };
     } catch (_) {
       return {
         ok: false,
         status: 0,
         text: () => Promise.resolve(''),
-        json: () => Promise.resolve(null)
+        json: () => Promise.resolve(null),
+        arrayBuffer: () => Promise.resolve(new ArrayBuffer(0))
       };
     }
   }
@@ -254,7 +256,8 @@ async function fetchRemote(urlStr, options = {}) {
             ok: false,
             status: res.statusCode,
             text: () => Promise.resolve(''),
-            json: () => Promise.resolve(null)
+            json: () => Promise.resolve(null),
+            arrayBuffer: () => Promise.resolve(new ArrayBuffer(0))
           });
         }
         const chunks = [];
@@ -268,7 +271,8 @@ async function fetchRemote(urlStr, options = {}) {
             json: () => {
               try { return Promise.resolve(JSON.parse(body)); }
               catch (_) { return Promise.resolve(null); }
-            }
+            },
+            arrayBuffer: () => Promise.resolve(Buffer.concat(chunks))
           });
         });
       });
