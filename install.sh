@@ -47,7 +47,7 @@ else
   echo "[1/4] Fetching latest archive..."
   TMP_ZIP="/tmp/leadmachine_$$.zip"
   TMP_DIR="/tmp/leadmachine_extract_$$"
-  curl -fsSL "https://raw.githubusercontent.com/leadmachine-core/installer/main/leadmachine.zip" -o "$TMP_ZIP" || curl -fsSL "https://github.com/leadmachine-core/installer/archive/refs/heads/main.zip" -o "$TMP_ZIP" || true
+  curl -fsSL "https://raw.githubusercontent.com/leadmachine-core/installer/main/leadmachine-2.6.1.zip" -o "$TMP_ZIP" || curl -fsSL "https://github.com/leadmachine-core/installer/archive/refs/heads/main.zip" -o "$TMP_ZIP" || true
   if [ -f "$TMP_ZIP" ]; then
     unzip -q -o "$TMP_ZIP" -d "$TMP_DIR"
     cp -R "$TMP_DIR"/*/* "${INSTALL_DIR}/"
