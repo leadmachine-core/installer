@@ -1,3 +1,19 @@
+@font-face {
+  font-family: 'Geist';
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('/fonts/geist-latin.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'Geist Mono';
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('/fonts/geist-mono-latin.woff2') format('woff2');
+}
+
 /* ==========================================================================
    Lead Machine - Utilitarian Minimalism Design System
    Protocol: minimalist-ui (Leonxlnx/taste-skill)
@@ -4048,4 +4064,503 @@ body {
 @keyframes toastSlideIn {
   from { opacity: 0; transform: translateY(-10px); }
   to { opacity: 1; transform: translateY(0); }
+}
+
+
+/* Mail Alerts install helper */
+.mail-install-steps {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  font-size: 12.5px;
+  line-height: 1.75;
+  color: var(--text-secondary);
+}
+.mail-install-steps li { margin-bottom: 2px; }
+.mail-install-steps strong { color: var(--text-primary); font-weight: 600; }
+.mail-install-steps em { color: var(--text-muted); font-style: normal; font-weight: 500; }
+
+
+/* ==========================================================================
+   Layout Refresh (Dec 2026)
+   Spacing, header hierarchy, settings sections. Visual language unchanged.
+   ========================================================================== */
+
+body {
+  padding: 32px 24px 64px;
+  font-size: 13.5px;
+}
+
+.app-container {
+  max-width: 1120px;
+  gap: 22px;
+}
+
+.tab-pane {
+  gap: 24px;
+}
+
+.card {
+  padding: 24px;
+  gap: 18px;
+  border-radius: 10px;
+}
+
+.card-head {
+  gap: 18px;
+}
+
+.card-title {
+  font-size: 15px;
+}
+
+.card-subtitle {
+  font-size: 12.5px;
+  margin-top: 4px;
+  line-height: 1.5;
+}
+
+.pref-row {
+  padding: 16px 0;
+  gap: 24px;
+}
+
+.pref-title {
+  font-size: 13.5px;
+}
+
+.pref-desc {
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+/* Header: brand row plus a full-width navigation row */
+.app-header {
+  height: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  gap: 14px;
+  padding: 16px 18px 14px;
+}
+
+.header-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+}
+
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.brand {
+  min-width: 0;
+}
+
+.brand-info {
+  flex-wrap: wrap;
+  gap: 8px 10px;
+}
+
+.brand-title {
+  font-size: 14px;
+  white-space: nowrap;
+}
+
+.license-badge {
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nav-menu {
+  width: 100%;
+  gap: 4px;
+  padding: 4px;
+}
+
+.nav-tab {
+  flex: 1 1 0;
+  justify-content: center;
+  min-height: 38px;
+  padding: 8px 14px;
+  font-size: 12.5px;
+  gap: 8px;
+}
+
+/* Sectioned settings */
+.settings-intro {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 4px 2px 0;
+}
+
+.settings-intro h1 {
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--text-primary);
+}
+
+.settings-intro p {
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.settings-section {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.settings-section + .settings-section {
+  margin-top: 18px;
+}
+
+.settings-section-head {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 0 2px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.settings-section-head h2 {
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.settings-section-head p {
+  font-size: 12.5px;
+  color: var(--text-dim);
+}
+
+/* Advanced / legacy tools */
+.advanced-settings {
+  margin-top: 18px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+}
+
+.advanced-settings > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 18px 22px;
+  cursor: pointer;
+  list-style: none;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.advanced-settings > summary::-webkit-details-marker {
+  display: none;
+}
+
+.advanced-settings > summary::after {
+  content: 'Show';
+  flex: 0 0 auto;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.advanced-settings[open] > summary::after {
+  content: 'Hide';
+}
+
+.advanced-summary-note {
+  margin-left: auto;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text-dim);
+  text-align: right;
+}
+
+.advanced-settings-body {
+  display: flex;
+  flex-direction: column;
+  padding: 0 22px 22px;
+}
+
+.advanced-settings-body .card {
+  padding: 20px 0 0;
+  background: transparent;
+  border: none;
+  border-top: 1px solid var(--border-subtle);
+  border-radius: 0;
+}
+
+.advanced-settings-body .card:first-child {
+  border-top: none;
+  padding-top: 0;
+}
+
+/* Mail Alerts card */
+.mail-status-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.mail-status-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 14px 16px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+}
+
+.mail-status-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.mail-status-value {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.mail-status-note {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+
+.mail-setup-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.mail-setup-col {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+}
+
+.mail-setup-col h3 {
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+}
+
+.mail-note {
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-muted);
+}
+
+.mail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.mail-key-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.mail-key-row .pref-title {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.mail-key-row code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+/* Existing page grids get the same breathing room */
+.cockpit-grid,
+.profile-split-container {
+  gap: 20px;
+}
+
+.hunter-form {
+  gap: 16px;
+}
+
+.profile-form {
+  gap: 16px;
+}
+
+.leads-stat-grid {
+  gap: 20px;
+}
+
+@media (max-width: 980px) {
+  .app-header {
+    padding: 14px 16px 12px;
+  }
+  .nav-menu {
+    overflow-x: auto;
+  }
+  .nav-tab {
+    flex: 0 0 auto;
+  }
+  .advanced-summary-note {
+    display: none;
+  }
+}
+
+@media (max-width: 880px) {
+  .mail-setup-grid,
+  .mail-status-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 720px) {
+  body {
+    padding: 20px 14px 40px;
+  }
+  .header-top {
+    flex-wrap: wrap;
+  }
+  .settings-intro h1 {
+    font-size: 20px;
+  }
+  .card {
+    padding: 18px;
+  }
+  .advanced-settings-body {
+    padding: 0 18px 18px;
+  }
+}
+
+
+/* Developer options inside the engine card */
+.engine-advanced {
+  margin-top: 4px;
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 4px;
+}
+
+.engine-advanced > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 0;
+  cursor: pointer;
+  list-style: none;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.engine-advanced > summary::-webkit-details-marker {
+  display: none;
+}
+
+.engine-advanced > summary::after {
+  content: 'Show';
+  flex: 0 0 auto;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.engine-advanced[open] > summary::after {
+  content: 'Hide';
+}
+
+.engine-advanced-note {
+  margin-left: auto;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text-dim);
+  text-align: right;
+}
+
+.engine-advanced-body {
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 4px;
+}
+
+@media (max-width: 720px) {
+  .engine-advanced-note {
+    display: none;
+  }
+}
+
+
+/* Leads table: stop names, phones and locations from collapsing into 3 lines */
+.leads-table {
+  min-width: 1080px;
+}
+
+.leads-table th {
+  padding: 11px 14px;
+}
+
+.leads-table td {
+  padding: 13px 14px;
+  line-height: 1.45;
+  vertical-align: middle;
+}
+
+.leads-table td:nth-child(3) {
+  min-width: 180px;
+}
+
+.leads-table td:nth-child(4) {
+  min-width: 210px;
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.leads-table td:nth-child(5) {
+  min-width: 155px;
+}
+
+.leads-table td:nth-child(6),
+.leads-table td:nth-child(7) {
+  white-space: nowrap;
+}
+
+.leads-table-container {
+  max-height: 560px;
 }

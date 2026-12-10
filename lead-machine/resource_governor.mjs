@@ -14,12 +14,23 @@ export class SystemResourceGovernor extends EventEmitter {
     this.RAM_PER_WORKER_MB = 260; // Average Chromium headless footprint
     this.lastEvaluation = null;
     this.history = [];
+    // vm_stat is a child process on macOS. Sampling it on every request blocked
+    // the Node event loop for 20-250ms. A short cache keeps memory readings fresh
+    // enough for concurrency decisions without the per-request spawn.
+    this.snapshotCache = null;
+    this.snapshotAt = 0;
+    this.snapshotTtlMs = 2500;
   }
 
   /**
    * Samples current system telemetry in megabytes.
    */
   getSnapshot() {
+    const now = Date.now();
+    if (this.snapshotCache && now - this.snapshotAt < this.snapshotTtlMs) {
+      return this.snapshotCache;
+    }
+
     const totalBytes = os.totalmem();
     let freeBytes = os.freemem();
 
@@ -69,7 +80,7 @@ export class SystemResourceGovernor extends EventEmitter {
 
     const availableForWorkersMb = Math.max(0, freeMb - safetyBufferMb);
 
-    return {
+    const snapshot = {
       totalMb,
       freeMb,
       usedMb,
@@ -80,8 +91,11 @@ export class SystemResourceGovernor extends EventEmitter {
       safetyBufferMb,
       criticalFloorMb,
       availableForWorkersMb,
-      timestamp: Date.now()
+      timestamp: now
     };
+    this.snapshotCache = snapshot;
+    this.snapshotAt = now;
+    return snapshot;
   }
 
   /**

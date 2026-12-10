@@ -82,11 +82,16 @@ function copyDir(src, dest) {
   }
 }
 copyDir(path.join(__dirname, 'public'), path.join(targetLmDir, 'public'));
+copyDir(path.join(__dirname, 'mailwatch-ext'), path.join(targetLmDir, 'mailwatch-ext'));
+// Test doubles and the test manifest are not part of a shipped build.
+fs.rmSync(path.join(targetLmDir, 'mailwatch-ext', 'test'), { recursive: true, force: true });
+fs.rmSync(path.join(targetLmDir, 'mailwatch-ext', 'manifest.test.json'), { force: true });
 
 // 3. Copy launchers & installers
 console.log('2/4 Copying 1-click launchers & installers...');
 const launchers = [
   'Launch_LeadMachine.bat',
+  'Launch_MailAlerts_Edge.bat',
   'Launch_LeadMachine.command',
   'start_lead_machine.sh',
   'install.ps1',
@@ -104,7 +109,7 @@ for (const f of launchers) {
 // Write streamlined, bloat-free package.json (fast npm install)
 const cleanPkg = {
   name: 'lead-machine',
-  version: '2.5.4',
+  version: '2.6.1',
   private: true,
   type: 'module',
   dependencies: {

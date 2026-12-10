@@ -150,10 +150,16 @@ export class CampaignOrchestrator extends EventEmitter {
     let dbTotal = 0, dbNotContacted = 0, dbContacted = 0;
     try {
       const db = this.getDb();
-      dbTotal = db.prepare("SELECT count(*) as c FROM leads").get().c;
-      dbNotContacted = db.prepare("SELECT count(*) as c FROM leads WHERE status = 'not_contacted'").get().c;
-      dbContacted = db.prepare("SELECT count(*) as c FROM leads WHERE status = 'contacted'").get().c;
-      db.close();
+      const counts = db.prepare(`
+        SELECT
+          COUNT(*) AS total,
+          COALESCE(SUM(CASE WHEN status = 'not_contacted' THEN 1 ELSE 0 END), 0) AS not_contacted,
+          COALESCE(SUM(CASE WHEN status = 'contacted' THEN 1 ELSE 0 END), 0) AS contacted
+        FROM leads
+      `).get();
+      dbTotal = counts?.total || 0;
+      dbNotContacted = counts?.not_contacted || 0;
+      dbContacted = counts?.contacted || 0;
     } catch (_) {}
 
     let isAdaptive = this.adaptiveMode !== false;
@@ -293,8 +299,6 @@ export class CampaignOrchestrator extends EventEmitter {
       } else {
         uncontactedCount = dbCheck.prepare("SELECT count(*) as c FROM leads WHERE status = 'not_contacted'").get()?.c || 0;
       }
-      dbCheck.close();
-
       const deficit = this.targetTotal - uncontactedCount;
       if (deficit > 0 && autoScrape !== false) {
         const huntTargetState = stateFilter && stateFilter !== 'all' ? stateFilter : 'United States';
@@ -372,7 +376,6 @@ export class CampaignOrchestrator extends EventEmitter {
       params.push(fetchLimit);
 
       let leads = db.prepare(query).all(...params);
-      db.close();
 
       if (leads.length === 0) {
         // If leads in DB are temporarily exhausted, check if leadHunter is running
@@ -391,7 +394,6 @@ export class CampaignOrchestrator extends EventEmitter {
             const countCheck = stateFilter && stateFilter !== 'all' && !stateFilter.toLowerCase().startsWith('all ')
               ? (dbPoll.prepare("SELECT count(*) as c FROM leads WHERE status = 'not_contacted' AND (state = ? OR country = ?)").get(stateFilter, stateFilter)?.c || 0)
               : (dbPoll.prepare("SELECT count(*) as c FROM leads WHERE status = 'not_contacted'").get()?.c || 0);
-            dbPoll.close();
             if (countCheck > 0) {
               foundFresh = true;
               break;
@@ -401,7 +403,6 @@ export class CampaignOrchestrator extends EventEmitter {
           if (foundFresh && !this.shouldStop) {
             const dbRefetch = this.getDb();
             leads = dbRefetch.prepare(query).all(...params);
-            dbRefetch.close();
           }
         }
 

@@ -10,6 +10,7 @@ let campaignStartTime = null;
 let campaignTimerInterval = null;
 let hunterPollInterval = null;
 let allLeadsData = [];
+let captchaLeadsCache = [];
 let activeTableFilter = 'all';
 
 // Audio Synthesizers & Feedback
@@ -125,6 +126,7 @@ const feedEmpty = document.getElementById('feedEmpty');
 const hunterCategory = document.getElementById('hunterCategory');
 const hunterState = document.getElementById('hunterState');
 const hunterCity = document.getElementById('hunterCity');
+const hunterSource = document.getElementById('hunterSource');
 const hunterLimit = document.getElementById('hunterLimit');
 const hunterCustomQtyWrap = document.getElementById('hunterCustomQtyWrap');
 const hunterCustomQty = document.getElementById('hunterCustomQty');
@@ -148,6 +150,9 @@ const authFeedback = document.getElementById('authFeedback');
 const activateLicenseBtn = document.getElementById('activateLicenseBtn');
 const licenseStatusBadge = document.getElementById('licenseStatusBadge');
 const licenseStatusText = document.getElementById('licenseStatusText');
+
+let authStatusResolved = false;
+let tamperTriggered = false;
 
 let currentAuthData = {
   authenticated: false,
@@ -386,6 +391,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   setupDataMigrationHandlers();
   setupWorkspaceDiagnosticsHandlers();
   setupShutdownHandlers();
+  initMailAlertsCard();
   initDomTamperGuard();
   
   const migrationPending = await checkMigrationStatus();
@@ -792,6 +798,11 @@ function initDomTamperGuard() {
   if (!overlay) return;
 
   const observer = new MutationObserver(() => {
+    // Never evaluate before the first auth check resolves: at that point the gate is
+    // still "hidden by default" and every DOM write would look like tampering.
+    if (!authStatusResolved) return;
+    // Once we have reacted, stop observing — re-running destroys the page repeatedly.
+    if (tamperTriggered) return;
     // If client is unauthenticated and migration is not active, tampering locks everything down
     if (!currentAuthData.authenticated && !isMigrationModalActive) {
       const isDetached = !document.body.contains(overlay);
@@ -810,6 +821,8 @@ function initDomTamperGuard() {
       }
 
       if (isHidden) {
+        tamperTriggered = true;
+        observer.disconnect();
         console.error('[Security] Tamper violation detected on license gate overlay.');
         if (appContainer) appContainer.innerHTML = '';
         document.body.innerHTML = `
@@ -953,12 +966,16 @@ async function checkAuthStatus() {
     const settingsExpiryVal = document.getElementById('settingsExpiryVal');
     const settingsQuotasVal = document.getElementById('settingsQuotasVal');
 
+    authStatusResolved = true;
     if (data.authenticated) {
       hideAuthGate();
       if (licenseStatusBadge) {
         licenseStatusBadge.style.display = 'inline-flex';
+        // The full "client name • tier" string is too wide for the header; keep the
+        // badge short and put the full identity in the tooltip.
+        licenseStatusBadge.title = [data.clientName, data.tier].filter(Boolean).join(' • ') || 'Verified Enterprise License';
         if (licenseStatusText) {
-          licenseStatusText.textContent = `${data.clientName || 'Licensed'} • ${data.tier || 'Enterprise'}`;
+          licenseStatusText.textContent = data.tier || 'Licensed';
         }
       }
       if (settingsLicenseBadge) {
@@ -995,6 +1012,7 @@ async function checkAuthStatus() {
     }
   } catch (err) {
     console.warn('[Auth] Status check error:', err);
+    authStatusResolved = true;
   }
 }
 
@@ -1332,8 +1350,9 @@ function handleTelemetryEvent(event) {
     hideAuthGate();
     if (licenseStatusBadge) {
       licenseStatusBadge.style.display = 'inline-flex';
+      licenseStatusBadge.title = [event.clientName, event.tier].filter(Boolean).join(' • ') || 'Verified Enterprise License';
       if (licenseStatusText) {
-        licenseStatusText.textContent = event.clientName || 'Licensed';
+        licenseStatusText.textContent = event.tier || event.clientName || 'Licensed';
       }
     }
   } else if (event.type === 'initial_state') {
@@ -1662,6 +1681,7 @@ function setupHunterHandlers() {
 
     const state = hunterState.value;
     const city = hunterCity.value.trim();
+    const source = hunterSource?.value || 'maps';
     
     let limit = 1000;
     if (hunterLimit && hunterLimit.value === 'custom') {
@@ -1687,14 +1707,25 @@ function setupHunterHandlers() {
     if (hunterStatSkipped) hunterStatSkipped.textContent = '0';
     if (hunterStatSkippedDetail) hunterStatSkippedDetail.textContent = '';
 
+    const emptyTitle = source === 'web'
+      ? 'Searching Organic Web'
+      : source === 'hybrid'
+      ? 'Scanning Multi-Source (Maps + Web)'
+      : 'Scanning Google Maps';
+    const emptyDesc = source === 'web'
+      ? 'Verified B2B company websites and contact pages will stream here.'
+      : source === 'hybrid'
+      ? 'Verified business listings from Google Maps and Organic Web will stream here.'
+      : 'Verified businesses will stream here as reachability is confirmed.';
+
     if (hunterStreamList) {
       hunterStreamList.innerHTML = `
         <div class="feed-empty-state" id="hunterEmptyState">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" class="empty-icon">
             <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>
           </svg>
-          <span class="empty-title">Scanning Google Maps</span>
-          <span class="empty-desc">Verified businesses will stream here as reachability is confirmed.</span>
+          <span class="empty-title">${emptyTitle}</span>
+          <span class="empty-desc">${emptyDesc}</span>
         </div>
       `;
     }
@@ -1703,7 +1734,7 @@ function setupHunterHandlers() {
       const res = await fetch('/api/hunter/start', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ query, state, city, limit })
+        body: JSON.stringify({ query, state, city, source, limit })
       });
       const data = await res.json();
       if (!data.success) {
@@ -1783,7 +1814,8 @@ function resetHunterUI() {
 }
 
 function addHunterStreamItem(item) {
-  if (!hunterStreamList || !item || !item.company) return;
+  const companyName = item.company || item.name;
+  if (!hunterStreamList || !item || !companyName) return;
 
   const emptyState = document.getElementById('hunterEmptyState');
   if (emptyState) emptyState.remove();
@@ -1795,12 +1827,18 @@ function addHunterStreamItem(item) {
     String(now.getSeconds()).padStart(2, '0')
   ].join(':');
 
+  const isWeb = item.source === 'web';
+  const sourceTag = isWeb
+    ? '<span class="badge-tag" style="background:rgba(59,130,246,0.15);color:#60a5fa;border:1px solid rgba(59,130,246,0.3);margin-right:4px;">WEB</span>'
+    : '<span class="badge-tag" style="background:rgba(16,185,129,0.15);color:#34d399;border:1px solid rgba(16,185,129,0.3);margin-right:4px;">MAPS</span>';
+
   const row = document.createElement('div');
   row.className = 'feed-row';
   row.innerHTML = `
     <span class="feed-time tabular">[${timeStr}]</span>
+    ${sourceTag}
     <span class="badge-tag success">LEAD</span>
-    <span class="feed-company" style="font-weight: 500; color: var(--text-primary);">${item.company}</span>
+    <span class="feed-company" style="font-weight: 500; color: var(--text-primary); margin-left: 4px;">${companyName}</span>
     <span style="color: var(--text-dim); margin-left: 2px;">·</span>
     <a href="${item.website}" target="_blank" rel="noopener noreferrer" style="color: var(--text-muted); text-decoration: none; font-size: 11px;">${item.website}</a>
     ${item.city ? `<span style="color: var(--text-dim); font-size: 11px;">(${item.city}${item.state ? ', ' + item.state : ''})</span>` : ''}
@@ -1828,11 +1866,11 @@ function setupLeadsHandlers() {
   });
 
   filterPills.forEach(pill => {
-    pill.addEventListener('click', () => {
+    pill.addEventListener('click', async () => {
       filterPills.forEach(p => p.classList.remove('active'));
       pill.classList.add('active');
       activeTableFilter = pill.dataset.filter;
-      filterAndRenderLeadsTable();
+      await filterAndRenderLeadsTable();
 
       // Trigger CAPTCHA Assist Dock if entering CAPTCHA filter
       if (activeTableFilter === 'captcha_blocked') {
@@ -2459,40 +2497,40 @@ function setupLeadsHandlers() {
   }
 }
 
-async function loadLeadsTable() {
+let leadsRequestSeq = 0;
+
+// Fetch only the page the table actually renders. Search and status filters are
+// applied in SQLite, so the behaviour is the same as the old client-side filter
+// without downloading the entire leads table.
+async function fetchLeadsPage() {
+  const seq = ++leadsRequestSeq;
+  const params = new URLSearchParams({ limit: '100', offset: '0' });
+  if (activeTableFilter && activeTableFilter !== 'all') params.set('status', activeTableFilter);
+  const query = (leadSearchInput?.value || '').trim();
+  if (query) params.set('q', query);
+
   try {
-    const res = await fetch('/api/leads');
+    const res = await fetch('/api/leads?' + params.toString());
     const data = await res.json();
-    if (data.success) {
-      allLeadsData = data.leads || [];
-      filterAndRenderLeadsTable();
-    }
+    if (seq !== leadsRequestSeq) return; // a newer request has already won
+    if (!data.success) throw new Error(data.error || 'Failed to load leads');
+
+    allLeadsData = data.leads || [];
+    currentFilteredLeads = allLeadsData;
+    captchaLeadsCache = data.captchaLeads || [];
+    updateLeadCounts(data.counts || {});
+    renderTableRows(allLeadsData);
   } catch (err) {
-    console.error('Failed to load leads:', err);
+    if (seq === leadsRequestSeq) console.error('Failed to load leads:', err);
   }
 }
 
-function filterAndRenderLeadsTable() {
-  const query = (leadSearchInput.value || '').toLowerCase().trim();
+async function loadLeadsTable() {
+  await fetchLeadsPage();
+}
 
-  currentFilteredLeads = allLeadsData.filter(lead => {
-    // Filter by Status
-    if (activeTableFilter !== 'all') {
-      if (activeTableFilter === 'unreachable') {
-        if (lead.status !== 'unreachable' && lead.status !== 'unable_to_reach') return false;
-      } else if (lead.status !== activeTableFilter) {
-        return false;
-      }
-    }
-    // Filter by Search Query
-    if (query) {
-      const text = `${lead.company_name || ''} ${lead.website || ''} ${lead.city || ''} ${lead.state || ''} ${lead.country || ''} ${lead.notes || ''} ${lead.failure_reason || ''} ${lead.phone || ''}`.toLowerCase();
-      return text.includes(query);
-    }
-    return true;
-  });
-
-  renderTableRows(currentFilteredLeads);
+async function filterAndRenderLeadsTable() {
+  await fetchLeadsPage();
 }
 
 function renderTableRows(leads) {
@@ -2826,7 +2864,7 @@ function showCaptchaAssistLead(lead) {
 }
 
 function initCaptchaAssistDock(leadId = null) {
-  const captchaLeads = allLeadsData.filter(l => l.status === 'captcha_blocked');
+  const captchaLeads = captchaLeadsCache.slice();
   if (captchaLeads.length === 0 && !leadId) {
     if (captchaAssistDock) captchaAssistDock.style.display = 'none';
     return;
@@ -3347,7 +3385,7 @@ function setupSettingsHandlers() {
       updateFeedback.textContent = 'Contacting GitHub release server...';
 
       try {
-        const res = await fetch('/api/system/version');
+        const res = await fetch('/api/system/version?refresh=1&_t=' + Date.now());
         const data = await res.json();
         latestDetectedCommit = data.latestCommit || '';
 
@@ -4267,3 +4305,183 @@ function setupIndustrySelector() {
   });
 }
 
+
+
+/* ------------------------------------------------------------------ */
+/* Mail Alerts (browser extension) helper card                        */
+/* ------------------------------------------------------------------ */
+
+async function copyTextWithFallback(text) {
+  // Modern API first, but never let it hang the click handler.
+  try {
+    const ok = await Promise.race([
+      navigator.clipboard.writeText(text).then(() => true).catch(() => false),
+      new Promise((resolve) => setTimeout(() => resolve(false), 1500)),
+    ]);
+    if (ok) return true;
+  } catch (_) {}
+
+  // Legacy path: works without the async clipboard permission prompt.
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.top = '-1000px';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    ta.setSelectionRange(0, text.length);
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return ok;
+  } catch (_) {
+    return false;
+  }
+}
+
+function mailAlertsFlash(message, isError = false) {
+  const el = document.getElementById('mailAlertsFeedback');
+  if (!el) return;
+  el.textContent = message;
+  el.style.display = 'block';
+  el.style.background = isError ? 'rgba(239,68,68,.12)' : 'rgba(34,197,94,.12)';
+  el.style.color = isError ? '#f87171' : '#4ade80';
+  el.style.border = '1px solid ' + (isError ? 'rgba(239,68,68,.3)' : 'rgba(34,197,94,.3)');
+  clearTimeout(mailAlertsFlash._t);
+  mailAlertsFlash._t = setTimeout(() => { el.style.display = 'none'; }, 6000);
+}
+
+async function refreshMailAlertsCard() {
+  const badge = document.getElementById('mailAlertsBadge');
+  const desc = document.getElementById('mailAlertsStatusDesc');
+  const accountCount = document.getElementById('mailAlertsAccountCount');
+  const lastDesc = document.getElementById('mailAlertsLastDesc');
+  const countVal = document.getElementById('mailAlertsCountVal');
+
+  // Licence key the user should paste into the extension.
+  try {
+    const auth = await fetch('/api/auth/status').then((r) => r.json());
+    const keyVal = document.getElementById('mailAlertsKeyVal');
+    if (keyVal) keyVal.textContent = auth.keyMask || 'LM-****-****';
+  } catch (_) {}
+
+  try {
+    const data = await fetch('/api/mailwatch/status').then((r) => r.json());
+    const accounts = data.accounts || [];
+    const hasAlerts = (data.count || 0) > 0;
+
+    if (badge) {
+      badge.textContent = hasAlerts ? 'Active' : 'Awaiting first alert';
+      badge.className = hasAlerts ? 'badge-status active' : 'badge-status';
+      badge.style.background = hasAlerts ? '' : 'rgba(148,163,184,.15)';
+      badge.style.color = hasAlerts ? '' : 'var(--text-muted)';
+    }
+    if (desc) {
+      desc.textContent = hasAlerts
+        ? 'Receiving alerts from your mailbox. Keep an Outlook window visible so it can keep reading.'
+        : 'No alerts received yet. Install the extension and keep an Outlook window visible.';
+    }
+    if (accountCount) {
+      accountCount.textContent = accounts.length === 1 ? '1 account' : accounts.length + ' accounts';
+    }
+    if (countVal) {
+      countVal.textContent = (data.count || 0) + ' total';
+    }
+    if (lastDesc) {
+      const last = data.last;
+      lastDesc.textContent = last
+        ? [last.rule, last.sender || last.subject].filter(Boolean).join(' • ')
+        : 'Nothing yet';
+    }
+  } catch (err) {
+    if (badge) {
+      badge.textContent = 'Unknown';
+      badge.className = 'badge-status';
+    }
+  }
+}
+
+function initMailAlertsCard() {
+  const revealBtn = document.getElementById('revealExtFolderBtn');
+  if (revealBtn) {
+    revealBtn.addEventListener('click', async () => {
+      revealBtn.disabled = true;
+      try {
+        const res = await fetch('/api/mailwatch/reveal-folder', { method: 'POST' });
+        const data = await res.json();
+        if (data.success) {
+          mailAlertsFlash('Folder opened: ' + data.extensionPath);
+        } else {
+          mailAlertsFlash('Could not open the folder automatically. It lives at: ' + (data.extensionPath || 'lead-machine/mailwatch-ext'), true);
+        }
+      } catch (err) {
+        mailAlertsFlash('Could not open the folder: ' + err.message, true);
+      } finally {
+        revealBtn.disabled = false;
+      }
+    });
+  }
+
+  const openBtn = document.getElementById('openExtPageBtn');
+  if (openBtn) {
+    openBtn.addEventListener('click', async () => {
+      openBtn.disabled = true;
+      try {
+        const res = await fetch('/api/mailwatch/open-extensions-page', { method: 'POST' });
+        const data = await res.json();
+        if (data.success) {
+          mailAlertsFlash('Extensions page opened in your browser. Turn on Developer mode, then click Load unpacked.');
+        } else {
+          mailAlertsFlash('Open ' + (data.url || 'chrome://extensions') + ' manually (paste it in the address bar).', true);
+        }
+      } catch (err) {
+        mailAlertsFlash('Could not open the extensions page: ' + err.message, true);
+      } finally {
+        openBtn.disabled = false;
+      }
+    });
+  }
+
+  // Warn early if the active key is not entitled for Mail Alerts.
+  (async () => {
+    try {
+      const data = await fetch('/api/mailwatch/license-key').then((r) => r.json());
+      if (data.success && data.hasMailwatch === false) {
+        mailAlertsFlash('This license key is not enabled for Mail Alerts. Ask for a key with the mailwatch feature.', true);
+      }
+    } catch (_) {}
+  })();
+
+  const copyBtn = document.getElementById('copyMailKeyBtn');
+  if (copyBtn) {
+    copyBtn.addEventListener('click', async () => {
+      let key = '';
+      try {
+        const data = await fetch('/api/mailwatch/license-key').then((r) => r.json());
+        if (!data.success || !data.key) {
+          mailAlertsFlash(data.error || 'No active license key found on this machine.', true);
+          return;
+        }
+        key = data.key;
+      } catch (err) {
+        mailAlertsFlash('Could not read the license key: ' + err.message, true);
+        return;
+      }
+
+      // navigator.clipboard.writeText() can hang forever (no rejection) when the
+      // browser is waiting on a permission prompt, so always race it with a timeout.
+      const copied = await copyTextWithFallback(key);
+      if (copied) {
+        mailAlertsFlash('License key copied to clipboard. Paste it into the extension Options.');
+      } else {
+        const el = document.getElementById('mailAlertsKeyVal');
+        if (el) el.textContent = key;
+        mailAlertsFlash('Clipboard was blocked by the browser. The key is now shown above — select and copy it.', true);
+      }
+    });
+  }
+
+  refreshMailAlertsCard();
+  setInterval(refreshMailAlertsCard, 20000);
+}

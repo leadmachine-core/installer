@@ -6,12 +6,14 @@ import path from 'path';
 import os from 'os';
 import { execSync } from 'child_process';
 import { fileURLToPath } from 'url';
+import zlib from 'zlib';
+import crypto from 'crypto';
 import { orchestrator } from './orchestrator.mjs';
 import { checkExtractorStatus, syncExtractorLeads } from './extractor_sync.mjs';
 import { batchCheckWebsites } from './reachability.mjs';
 import { leadHunter } from './hunter.mjs';
 import { parseRawWebsites, importWebsitesToDb, crawlDirectoryPage } from './url_importer.mjs';
-import { getConfigPath, getScreenshotsDir, getPortFilePath } from './paths.mjs';
+import { getConfigPath, getScreenshotsDir, getPortFilePath, getUserDataDir } from './paths.mjs';
 import { getMigrationStatus, claimLegacyData, startFreshWorkspace, getWorkspaceDiagnostics, recoverLegacyData } from './migration.mjs';
 import { resourceGovernor } from './resource_governor.mjs';
 
@@ -23,6 +25,172 @@ try {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = parseInt(process.env.PORT, 10) || 3333;
 const PUBLIC_DIR = path.join(__dirname, 'public');
+
+// Tiny in-memory static cache. The dashboard is a local app, so the same three
+// files are requested on every boot; reading them from disk each time is pure
+// overhead. mtime/size are checked so edits are still picked up immediately.
+const STATIC_MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.png': 'image/png',
+  '.svg': 'image/svg+xml',
+  '.woff2': 'font/woff2',
+};
+const staticCache = new Map();
+
+function serveStaticFile(req, res, filePath) {
+  try {
+    const stat = fs.statSync(filePath);
+    let entry = staticCache.get(filePath);
+    if (!entry || entry.mtimeMs !== stat.mtimeMs || entry.size !== stat.size) {
+      entry = { data: fs.readFileSync(filePath), mtimeMs: stat.mtimeMs, size: stat.size, gzip: null };
+      staticCache.set(filePath, entry);
+    }
+
+    const etag = `"${entry.size.toString(16)}-${Math.floor(entry.mtimeMs).toString(16)}"`;
+    const headers = {
+      'Content-Type': STATIC_MIME[path.extname(filePath)] || 'text/plain; charset=utf-8',
+      'Cache-Control': path.extname(filePath) === '.woff2' ? 'public, max-age=31536000, immutable' : 'no-cache',
+      'ETag': etag,
+      'Vary': 'Accept-Encoding',
+    };
+
+    if (req.headers['if-none-match'] === etag) {
+      res.writeHead(304, headers);
+      res.end();
+      return;
+    }
+
+    let body = entry.data;
+    if (entry.data.length > 1024 && /\bgzip\b/.test(req.headers['accept-encoding'] || '')) {
+      if (!entry.gzip) entry.gzip = zlib.gzipSync(entry.data, { level: 6 });
+      body = entry.gzip;
+      headers['Content-Encoding'] = 'gzip';
+    }
+    headers['Content-Length'] = body.length;
+
+    res.writeHead(200, headers);
+    res.end(body);
+  } catch (err) {
+    if (err.code === 'ENOENT') {
+      res.writeHead(404);
+      res.end('Not Found');
+    } else {
+      res.writeHead(500);
+      res.end('Server Error: ' + err.code);
+    }
+  }
+}
+const MAILWATCH_LOG = path.join(getUserDataDir(), 'data', 'mailwatch-events.jsonl');
+
+// Remote update metadata is fetched from GitHub. Cache the result so opening the
+// dashboard never blocks on a 1s network round trip; the cache is refreshed in
+// the background and only the explicit "Check for Updates" button waits.
+let versionCache = { payload: null, at: 0, inflight: false };
+
+function appendMailwatchEvent(event) {
+  try {
+    fs.mkdirSync(path.dirname(MAILWATCH_LOG), { recursive: true });
+    fs.appendFileSync(MAILWATCH_LOG, JSON.stringify(event) + '\n', 'utf8');
+    const lines = fs.readFileSync(MAILWATCH_LOG, 'utf8').trim().split('\n').filter(Boolean);
+    if (lines.length > 1000) {
+      fs.writeFileSync(MAILWATCH_LOG, lines.slice(-500).join('\n') + '\n', 'utf8');
+    }
+  } catch (_) {}
+}
+
+/**
+ * Minimal stored-entry (no compression) ZIP writer.
+ * The extension is ~60 KB of plain text, so this keeps us dependency-free.
+ */
+function buildExtensionZip(extDir) {
+  const files = [];
+  const walk = (dir, prefix) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name === 'test' || entry.name === 'manifest.test.json') continue;
+      const full = path.join(dir, entry.name);
+      const rel = prefix ? prefix + '/' + entry.name : entry.name;
+      if (entry.isDirectory()) walk(full, rel);
+      else files.push({ name: rel, data: fs.readFileSync(full) });
+    }
+  };
+  walk(extDir, '');
+
+  const locals = [];
+  const centrals = [];
+  let offset = 0;
+
+  for (const file of files) {
+    const nameBuf = Buffer.from(file.name, 'utf8');
+    const crc = zlib.crc32(file.data) >>> 0;
+
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0x0800, 6);
+    local.writeUInt16LE(0, 8);
+    local.writeUInt16LE(0, 10);
+    local.writeUInt16LE(0, 12);
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(file.data.length, 18);
+    local.writeUInt32LE(file.data.length, 22);
+    local.writeUInt16LE(nameBuf.length, 26);
+    local.writeUInt16LE(0, 28);
+    locals.push(local, nameBuf, file.data);
+
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(0x0800, 8);
+    central.writeUInt16LE(0, 10);
+    central.writeUInt16LE(0, 12);
+    central.writeUInt16LE(0, 14);
+    central.writeUInt32LE(crc, 16);
+    central.writeUInt32LE(file.data.length, 20);
+    central.writeUInt32LE(file.data.length, 24);
+    central.writeUInt16LE(nameBuf.length, 28);
+    central.writeUInt16LE(0, 30);
+    central.writeUInt16LE(0, 32);
+    central.writeUInt16LE(0, 34);
+    central.writeUInt16LE(0, 36);
+    central.writeUInt32LE(0, 38);
+    central.writeUInt32LE(offset, 42);
+    centrals.push(central, nameBuf);
+
+    offset += local.length + nameBuf.length + file.data.length;
+  }
+
+  const centralBuf = Buffer.concat(centrals);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(0, 4);
+  end.writeUInt16LE(0, 6);
+  end.writeUInt16LE(files.length, 8);
+  end.writeUInt16LE(files.length, 10);
+  end.writeUInt32LE(centralBuf.length, 12);
+  end.writeUInt32LE(offset, 16);
+  end.writeUInt16LE(0, 20);
+
+  return Buffer.concat([...locals, centralBuf, end]);
+}
+
+function readMailwatchEvents(limit = 50) {
+  try {
+    const lines = fs.readFileSync(MAILWATCH_LOG, 'utf8').trim().split('\n').filter(Boolean);
+    return lines
+      .slice(-limit)
+      .map((line) => {
+        try { return JSON.parse(line); } catch (_) { return null; }
+      })
+      .filter(Boolean)
+      .reverse();
+  } catch (_) {
+    return [];
+  }
+}
 
 export function readUserConfig() {
   try {
@@ -175,7 +343,34 @@ try {
   console.warn('[Server] Auth module import deferred:', e.message);
 }
 
+let systemSpecsCache = { payload: null, at: 0 };
+let leadCountsCache = { at: 0, counts: null };
+let leadCaptchaCache = { at: 0, rows: null };
+
+// better-sqlite3 compiles each statement on prepare(); reusing them removes that
+// cost from every dashboard poll. Keyed by DB instance so a workspace switch
+// cannot reuse statements from the old connection.
+const preparedStatements = new WeakMap();
+function stmt(db, sql) {
+  let bySql = preparedStatements.get(db);
+  if (!bySql) {
+    bySql = new Map();
+    preparedStatements.set(db, bySql);
+  }
+  let prepared = bySql.get(sql);
+  if (!prepared) {
+    prepared = db.prepare(sql);
+    bySql.set(sql, prepared);
+  }
+  return prepared;
+}
+
 function getSystemSpecs() {
+  const cachedAt = Date.now();
+  if (systemSpecsCache.payload && cachedAt - systemSpecsCache.at < 1000) {
+    return systemSpecsCache.payload;
+  }
+
   const cpus = os.cpus() || [];
   const cpuCount = cpus.length;
   const cpuModel = cpus[0]?.model || 'Standard CPU';
@@ -224,7 +419,7 @@ function getSystemSpecs() {
   const total = counts?.total || 0;
   const states = db.prepare("SELECT state, count(*) as count FROM leads WHERE status = 'not_contacted' AND state IS NOT NULL GROUP BY state ORDER BY count DESC").all();
 
-  return {
+  const payload = {
     cpuCount,
     cpuModel,
     totalMemGb,
@@ -253,6 +448,8 @@ function getSystemSpecs() {
       topStates: states
     }
   };
+  systemSpecsCache = { payload, at: Date.now(), json: JSON.stringify(payload) };
+  return payload;
 }
 
 const sseClients = new Set();
@@ -271,6 +468,18 @@ orchestrator.on('telemetry', (event) => broadcastSSE(event));
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host}`);
+
+  // CORS preflight for the browser extension (json POSTs trigger OPTIONS).
+  if (req.method === 'OPTIONS') {
+    res.writeHead(204, {
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type',
+      'Access-Control-Max-Age': '86400',
+    });
+    res.end();
+    return;
+  }
   const pathname = url.pathname;
 
   // CORS headers
@@ -419,6 +628,165 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
+  // Mail Alerts: ingest from the browser extension (Telegram already fired there).
+  if (pathname === '/api/mailwatch/ingest' && req.method === 'POST') {
+    let body = '';
+    req.on('data', (chunk) => { body += chunk; });
+    req.on('end', () => {
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      try {
+        const payload = JSON.parse(body || '{}');
+        if (!payload.subject && !payload.sender) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ success: false, error: 'subject or sender is required' }));
+          return;
+        }
+        const event = {
+          at: typeof payload.at === 'string' ? payload.at : new Date().toISOString(),
+          account: String(payload.account || '').slice(0, 254),
+          folder: String(payload.folder || '').slice(0, 40),
+          rule: String(payload.rule || '').slice(0, 80),
+          sender: String(payload.sender || '').slice(0, 254),
+          subject: String(payload.subject || '').slice(0, 500),
+          preview: String(payload.preview || '').slice(0, 1000),
+          time: String(payload.time || '').slice(0, 40),
+          source: 'mailwatch-extension',
+          receivedAt: new Date().toISOString(),
+        };
+        appendMailwatchEvent(event);
+        broadcastSSE({ type: 'mailwatch', ...event });
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: true }));
+      } catch (err) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: false, error: 'Invalid JSON payload' }));
+      }
+    });
+    return;
+  }
+
+  if (pathname === '/api/mailwatch/events' && req.method === 'GET') {
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+    res.end(JSON.stringify({ success: true, events: readMailwatchEvents(100) }));
+    return;
+  }
+
+  if (pathname === '/api/mailwatch/status' && req.method === 'GET') {
+    const events = readMailwatchEvents(500);
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+    res.end(JSON.stringify({
+      success: true,
+      count: events.length,
+      last: events[0] || null,
+      accounts: Array.from(new Set(events.map((e) => e.account).filter(Boolean))),
+    }));
+    return;
+  }
+
+  // Mail Alerts helper files: expose the exact extension path + a ready-to-load zip.
+  // Chrome forbids a page from installing an unpacked extension, so the best a web
+  // app can do is hand the user the folder and the extensions page in one step.
+  if (pathname === '/api/mailwatch/extension-info' && req.method === 'GET') {
+    const extDir = path.join(__dirname, 'mailwatch-ext');
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({
+      success: true,
+      extensionPath: extDir,
+      exists: fs.existsSync(path.join(extDir, 'manifest.json')),
+      platform: process.platform,
+      extensionsUrl: process.platform === 'darwin' ? 'chrome://extensions' : 'edge://extensions',
+    }));
+    return;
+  }
+
+  // Hands back the active licence key so the helper card can copy it for the
+  // extension options page. Authenticated users only (global guard already ran).
+  if (pathname === '/api/mailwatch/license-key' && req.method === 'GET') {
+    try {
+      const cfg = JSON.parse(fs.readFileSync(getConfigPath(), 'utf8').replace(/^\uFEFF/, ''));
+      const key = cfg?.license?.key || '';
+      // Ask the vault whether this key carries the mailwatch feature, so the card
+      // can tell the user why the extension would refuse a key.
+      const MASTER_KEYS = new Set(['LM-MASTER-DEV-OVERRIDE', 'LM-ADMIN-RESCUE-2026']);
+      let hasMailwatch = null;
+      if (MASTER_KEYS.has(key.trim().toUpperCase())) hasMailwatch = true;
+      if (key && hasMailwatch === null) {
+        try {
+          const hash = crypto.createHash('sha256').update(key.trim().toUpperCase()).digest('hex');
+          const vaultRes = await fetch(`https://raw.githubusercontent.com/leadmachine-core/licenses/main/${hash}.json?nocache=${Date.now()}`, { cache: 'no-store' });
+          if (vaultRes.ok) {
+            const payload = await vaultRes.json();
+            hasMailwatch = Array.isArray(payload.features)
+              ? payload.features.includes('mailwatch')
+              : payload.tier === 'Master';
+          }
+        } catch (_) {}
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ success: true, key, hasMailwatch }));
+    } catch (err) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ success: false, key: '', error: err.message }));
+    }
+    return;
+  }
+
+  // Pages cannot navigate to chrome:// or edge:// (the browser blocks it), so the
+  // server opens the extensions page through the OS instead.
+  if (pathname === '/api/mailwatch/open-extensions-page' && req.method === 'POST') {
+    const url = process.platform === 'win32' ? 'edge://extensions/' : 'chrome://extensions/';
+    try {
+      if (process.platform === 'darwin') {
+        execSync('open -a "Google Chrome" ' + JSON.stringify(url), { stdio: 'ignore' });
+      } else if (process.platform === 'win32') {
+        execSync('start msedge "' + url + '"', { shell: 'cmd.exe', stdio: 'ignore' });
+      } else {
+        execSync('xdg-open ' + JSON.stringify(url), { stdio: 'ignore' });
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ success: true, url }));
+    } catch (err) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ success: false, url, error: err.message }));
+    }
+    return;
+  }
+
+  if (pathname === '/api/mailwatch/extension-zip' && req.method === 'GET') {
+    try {
+      const zip = buildExtensionZip(path.join(__dirname, 'mailwatch-ext'));
+      res.writeHead(200, {
+        'Content-Type': 'application/zip',
+        'Content-Disposition': 'attachment; filename="lead-machine-mail-alerts.zip"',
+        'Content-Length': zip.length,
+      });
+      res.end(zip);
+    } catch (err) {
+      res.writeHead(500, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ success: false, error: 'Could not build extension zip: ' + err.message }));
+    }
+    return;
+  }
+
+  if (pathname === '/api/mailwatch/reveal-folder' && req.method === 'POST') {
+    const extDir = path.join(__dirname, 'mailwatch-ext');
+    try {
+      if (process.platform === 'darwin') {
+        execSync('open -R ' + JSON.stringify(path.join(extDir, 'manifest.json')));
+      } else if (process.platform === 'win32') {
+        execSync('explorer /select,"' + path.join(extDir, 'manifest.json') + '"');
+      } else {
+        execSync('xdg-open ' + JSON.stringify(extDir));
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ success: true, extensionPath: extDir }));
+    } catch (err) {
+      res.writeHead(500, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ success: false, error: err.message, extensionPath: extDir }));
+    }
+    return;
+  }
+
   // SSE Stream (Guaranteed authenticated now)
   if (pathname === '/api/stream') {
     res.writeHead(200, {
@@ -434,8 +802,12 @@ const server = http.createServer(async (req, res) => {
 
   // API Endpoints (All protected by global auth guard)
   if (pathname === '/api/system-specs' && req.method === 'GET') {
+    const specs = getSystemSpecs();
+    const body = systemSpecsCache.payload === specs && systemSpecsCache.json
+      ? systemSpecsCache.json
+      : JSON.stringify(specs);
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify(getSystemSpecs()));
+    res.end(body);
     return;
   }
 
@@ -561,6 +933,7 @@ const server = http.createServer(async (req, res) => {
           query: payload.query || 'Manufacturing',
           state: payload.state || 'Illinois',
           city: payload.city || '',
+          source: payload.source || 'maps',
           limit: requestedLimit,
           onEvent: (evt) => {
             broadcastSSE(evt);
@@ -599,6 +972,58 @@ const server = http.createServer(async (req, res) => {
     const currentCommit = cfg.settings?.buildCommit || 'master';
     const repo = 'leadmachine-core/installer';
     const branch = 'main';
+
+    const forceRefresh = url.searchParams.get('refresh') === '1';
+    const cacheFresh = versionCache.payload && (Date.now() - versionCache.at) < 5 * 60 * 1000;
+
+    if (!forceRefresh && cacheFresh) {
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify({
+        ...versionCache.payload,
+        version: currentVer,
+        commit: currentCommit,
+        channel: cfg.settings?.updateChannel || 'stable',
+      }));
+      return;
+    }
+
+    if (!forceRefresh) {
+      // Never block the dashboard on GitHub. Hand back the last known answer
+      // immediately and let a background request fill the cache.
+      const cachedPayload = versionCache.payload;
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify(cachedPayload ? {
+        ...cachedPayload,
+        version: currentVer,
+        commit: currentCommit,
+        channel: cfg.settings?.updateChannel || 'stable',
+        checking: true,
+      } : {
+        success: true,
+        repo,
+        branch,
+        channel: cfg.settings?.updateChannel || 'stable',
+        version: currentVer,
+        commit: currentCommit,
+        latestVersion: currentVer,
+        latestCommit: currentCommit,
+        commitMessage: 'Checking for updates in the background...',
+        commitDate: null,
+        updateAvailable: false,
+        offline: false,
+        checking: true,
+        checkedAt: null,
+      }));
+
+      if (!versionCache.inflight) {
+        versionCache.inflight = true;
+        const selfPort = server.address()?.port || PORT;
+        fetch(`http://127.0.0.1:${selfPort}/api/system/version?refresh=1`, { signal: AbortSignal.timeout(20000) })
+          .catch(() => {})
+          .finally(() => { versionCache.inflight = false; });
+      }
+      return;
+    }
 
     let remoteCommit = null;
     let remoteShort = null;
@@ -715,8 +1140,7 @@ const server = http.createServer(async (req, res) => {
       updateAvailable = true;
     }
 
-    res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({
+    const payload = {
       success: true,
       repo,
       branch,
@@ -730,7 +1154,11 @@ const server = http.createServer(async (req, res) => {
       updateAvailable,
       offline: isOffline,
       checkedAt: new Date().toISOString()
-    }));
+    };
+    versionCache = { payload, at: Date.now(), inflight: false };
+
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify(payload));
     return;
   }
 
@@ -793,6 +1221,7 @@ const server = http.createServer(async (req, res) => {
         { remote: `${baseUrl}/lead-machine/auth.mjs${cacheBust}`, local: path.join(__dirname, 'auth.mjs') },
         { remote: `${baseUrl}/lead-machine/hunter.mjs${cacheBust}`, local: path.join(__dirname, 'hunter.mjs') },
         { remote: `${baseUrl}/lead-machine/orchestrator.mjs${cacheBust}`, local: path.join(__dirname, 'orchestrator.mjs') },
+        { remote: `${baseUrl}/lead-machine/resource_governor.mjs${cacheBust}`, local: path.join(__dirname, 'resource_governor.mjs') },
         { remote: `${baseUrl}/lead-machine/worker.mjs${cacheBust}`, local: path.join(__dirname, 'worker.mjs') },
         { remote: `${baseUrl}/lead-machine/extractor_sync.mjs${cacheBust}`, local: path.join(__dirname, 'extractor_sync.mjs') },
         { remote: `${baseUrl}/lead-machine/reachability.mjs${cacheBust}`, local: path.join(__dirname, 'reachability.mjs') },
@@ -801,8 +1230,17 @@ const server = http.createServer(async (req, res) => {
         { remote: `${baseUrl}/lead-machine/public/index.html${cacheBust}`, local: path.join(__dirname, 'public', 'index.html') },
         { remote: `${baseUrl}/lead-machine/public/style.css${cacheBust}`, local: path.join(__dirname, 'public', 'style.css') },
         { remote: `${baseUrl}/lead-machine/public/app.js${cacheBust}`, local: path.join(__dirname, 'public', 'app.js') },
+        { remote: `${baseUrl}/lead-machine/public/fonts/geist-latin.woff2${cacheBust}`, local: path.join(__dirname, 'public', 'fonts', 'geist-latin.woff2'), binary: true },
+        { remote: `${baseUrl}/lead-machine/public/fonts/geist-mono-latin.woff2${cacheBust}`, local: path.join(__dirname, 'public', 'fonts', 'geist-mono-latin.woff2'), binary: true },
         { remote: `${baseUrl}/install.ps1${cacheBust}`, local: path.join(__dirname, '..', 'install.ps1') },
-        { remote: `${baseUrl}/Launch_LeadMachine.bat${cacheBust}`, local: path.join(__dirname, '..', 'Launch_LeadMachine.bat') }
+        { remote: `${baseUrl}/lead-machine/mailwatch-ext/manifest.json${cacheBust}`, local: path.join(__dirname, 'mailwatch-ext', 'manifest.json') },
+        { remote: `${baseUrl}/lead-machine/mailwatch-ext/background.js${cacheBust}`, local: path.join(__dirname, 'mailwatch-ext', 'background.js') },
+        { remote: `${baseUrl}/lead-machine/mailwatch-ext/content.js${cacheBust}`, local: path.join(__dirname, 'mailwatch-ext', 'content.js') },
+        { remote: `${baseUrl}/lead-machine/mailwatch-ext/options.html${cacheBust}`, local: path.join(__dirname, 'mailwatch-ext', 'options.html') },
+        { remote: `${baseUrl}/lead-machine/mailwatch-ext/options.css${cacheBust}`, local: path.join(__dirname, 'mailwatch-ext', 'options.css') },
+        { remote: `${baseUrl}/lead-machine/mailwatch-ext/options.js${cacheBust}`, local: path.join(__dirname, 'mailwatch-ext', 'options.js') },
+        { remote: `${baseUrl}/Launch_LeadMachine.bat${cacheBust}`, local: path.join(__dirname, '..', 'Launch_LeadMachine.bat') },
+        { remote: `${baseUrl}/Launch_MailAlerts_Edge.bat${cacheBust}`, local: path.join(__dirname, '..', 'Launch_MailAlerts_Edge.bat') }
       ];
 
       // Bounded parallel downloads (4 concurrent requests)
@@ -813,26 +1251,38 @@ const server = http.createServer(async (req, res) => {
           const batchResults = await Promise.all(batch.map(async (item) => {
             try {
               const fileRes = await fetchRemote(item.remote);
-              if (fileRes.ok) {
-                const content = await fileRes.text();
-                if (content && content.length > 50) {
-                  const dir = path.dirname(item.local);
-                  if (!fs.existsSync(dir)) {
-                    fs.mkdirSync(dir, { recursive: true });
-                  }
-                  // Only write if file is missing or content changed (avoids disk thrashing on slow HDDs)
-                  let isIdentical = false;
-                  if (fs.existsSync(item.local)) {
-                    try {
-                      const existing = fs.readFileSync(item.local, 'utf8');
-                      if (existing === content) isIdentical = true;
-                    } catch (_) {}
-                  }
-                  if (!isIdentical) {
-                    fs.writeFileSync(item.local, content, 'utf8');
-                    return path.basename(item.local);
-                  }
+              if (!fileRes.ok) return null;
+
+              const dir = path.dirname(item.local);
+              if (!fs.existsSync(dir)) {
+                fs.mkdirSync(dir, { recursive: true });
+              }
+
+              // Fonts and other binary assets must never be round-tripped through
+              // text; read and compare raw bytes instead.
+              if (item.binary) {
+                const buffer = Buffer.from(await fileRes.arrayBuffer());
+                if (!buffer.length) return null;
+                let isIdentical = false;
+                if (fs.existsSync(item.local)) {
+                  try { isIdentical = fs.readFileSync(item.local).equals(buffer); } catch (_) {}
                 }
+                if (!isIdentical) {
+                  fs.writeFileSync(item.local, buffer);
+                  return path.basename(item.local);
+                }
+                return null;
+              }
+
+              const content = await fileRes.text();
+              if (!content || content.length <= 50) return null;
+              let isIdentical = false;
+              if (fs.existsSync(item.local)) {
+                try { isIdentical = fs.readFileSync(item.local, 'utf8') === content; } catch (_) {}
+              }
+              if (!isIdentical) {
+                fs.writeFileSync(item.local, content, 'utf8');
+                return path.basename(item.local);
               }
             } catch (fileErr) {
               console.error(`[Updater] Failed to sync ${item.remote}:`, fileErr.message);
@@ -895,13 +1345,87 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  // Leads List
+  // Leads List (paged: the dashboard only renders the newest 100 rows, so never
+  // ship the full table. Server-side search/filter keeps behaviour identical
+  // while cutting a 13 MB response down to a few KB.)
   if (pathname === '/api/leads' && req.method === 'GET') {
     try {
       const db = orchestrator.getDb();
-      const rows = db.prepare("SELECT id, company_name, website, city, state, country, phone, email, status, notes, failure_reason, debug_screenshot, created_at FROM leads ORDER BY id DESC").all();
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ success: true, leads: rows }));
+      const q = (url.searchParams.get('q') || '').trim();
+      const statusFilter = url.searchParams.get('status') || 'all';
+      const limit = Math.min(500, Math.max(1, parseInt(url.searchParams.get('limit'), 10) || 100));
+      const offset = Math.max(0, parseInt(url.searchParams.get('offset'), 10) || 0);
+
+      const where = [];
+      const params = [];
+
+      if (statusFilter && statusFilter !== 'all') {
+        if (statusFilter === 'unreachable') {
+          where.push("status IN ('unreachable', 'unable_to_reach')");
+        } else {
+          where.push('status = ?');
+          params.push(statusFilter);
+        }
+      }
+
+      if (q) {
+        const escaped = q.replace(/[\\%_]/g, (m) => '\\' + m);
+        const like = '%' + escaped + '%';
+        where.push(`(
+          company_name LIKE ? ESCAPE '\\' OR website LIKE ? ESCAPE '\\' OR
+          city LIKE ? ESCAPE '\\' OR state LIKE ? ESCAPE '\\' OR country LIKE ? ESCAPE '\\' OR
+          notes LIKE ? ESCAPE '\\' OR failure_reason LIKE ? ESCAPE '\\' OR phone LIKE ? ESCAPE '\\'
+        )`);
+        for (let i = 0; i < 8; i++) params.push(like);
+      }
+
+      const whereSql = where.length ? ' WHERE ' + where.join(' AND ') : '';
+      const filtered = stmt(db, 'SELECT COUNT(*) AS total FROM leads' + whereSql).get(...params);
+      const rows = stmt(db,
+        'SELECT id, company_name, website, city, state, country, phone, email, status, notes, failure_reason, debug_screenshot, created_at FROM leads' +
+        whereSql + ' ORDER BY id DESC LIMIT ? OFFSET ?'
+      ).all(...params, limit, offset);
+
+      // Global counters for the three summary tiles. Independent of filters.
+      // One second of staleness is invisible in the UI and avoids a 32k-row scan
+      // on every poll, filter click and search keystroke.
+      let counts = leadCountsCache.counts;
+      if (!counts || Date.now() - leadCountsCache.at > 1000) {
+        counts = stmt(db, `
+          SELECT
+            COUNT(*) AS total,
+            COALESCE(SUM(CASE WHEN status = 'not_contacted' THEN 1 ELSE 0 END), 0) AS not_contacted,
+            COALESCE(SUM(CASE WHEN status = 'contacted' THEN 1 ELSE 0 END), 0) AS contacted,
+            COALESCE(SUM(CASE WHEN status IN ('unreachable', 'unable_to_reach') THEN 1 ELSE 0 END), 0) AS unreachable
+          FROM leads
+        `).get();
+        leadCountsCache = { at: Date.now(), counts };
+      }
+
+      // Small queue used by the CAPTCHA assist dock; no need for the full table.
+      let captchaLeads = leadCaptchaCache.rows;
+      if (!captchaLeads || Date.now() - leadCaptchaCache.at > 1000) {
+        captchaLeads = stmt(db,
+          "SELECT id, company_name, website, city, state, country, status, notes, failure_reason FROM leads WHERE status = 'captcha_blocked' ORDER BY id DESC LIMIT 100"
+        ).all();
+        leadCaptchaCache = { at: Date.now(), rows: captchaLeads };
+      }
+
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify({
+        success: true,
+        leads: rows,
+        total: filtered?.total || 0,
+        limit,
+        offset,
+        counts: {
+          total: counts?.total || 0,
+          notContacted: counts?.not_contacted || 0,
+          contacted: counts?.contacted || 0,
+          unreachable: counts?.unreachable || 0,
+        },
+        captchaLeads,
+      }));
     } catch (err) {
       res.writeHead(500, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ success: false, error: err.message }));
@@ -1244,8 +1768,6 @@ const server = http.createServer(async (req, res) => {
         };
       }).sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
 
-      db.close();
-
       const totalKb = Number((totalBytes / 1024).toFixed(1));
       const totalFormatted = totalKb >= 1024 ? `${(totalKb / 1024).toFixed(2)} MB` : `${totalKb} KB`;
 
@@ -1276,7 +1798,6 @@ const server = http.createServer(async (req, res) => {
       try {
         const db = orchestrator.getDb();
         db.prepare('UPDATE leads SET debug_screenshot = NULL WHERE debug_screenshot = ?').run(filename);
-        db.close();
       } catch (_) {}
 
       res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -1309,7 +1830,6 @@ const server = http.createServer(async (req, res) => {
       try {
         const db = orchestrator.getDb();
         db.prepare('UPDATE leads SET debug_screenshot = NULL WHERE debug_screenshot IS NOT NULL').run();
-        db.close();
       } catch (_) {}
 
       const freedKb = Number((freedBytes / 1024).toFixed(1));
@@ -1565,30 +2085,7 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  const ext = path.extname(filePath);
-  const mimeTypes = {
-    '.html': 'text/html',
-    '.css': 'text/css',
-    '.js': 'application/javascript',
-    '.json': 'application/json',
-    '.png': 'image/png',
-    '.svg': 'image/svg+xml'
-  };
-
-  fs.readFile(filePath, (err, content) => {
-    if (err) {
-      if (err.code === 'ENOENT') {
-        res.writeHead(404);
-        res.end('Not Found');
-      } else {
-        res.writeHead(500);
-        res.end('Server Error: ' + err.code);
-      }
-    } else {
-      res.writeHead(200, { 'Content-Type': mimeTypes[ext] || 'text/plain' });
-      res.end(content);
-    }
-  });
+  serveStaticFile(req, res, filePath);
 });
 
 // Graceful Engine Shutdown Pipeline

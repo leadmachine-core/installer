@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Lead Machine — Mail Alerts</title>
+  <link rel="stylesheet" href="options.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="mark">LM</div>
+      <div>
+        <h1>Mail Alerts</h1>
+        <p>Keyword monitoring for Outlook → Telegram</p>
+      </div>
+    </div>
+    <div class="top-actions">
+      <span id="licenseBadge" class="badge neutral">Licence …</span>
+      <label class="switch" title="Enable or pause all monitoring">
+        <input id="enabledToggle" type="checkbox">
+        <span class="track"><span class="thumb"></span></span>
+      </label>
+    </div>
+  </header>
+
+  <main>
+    <section class="card">
+      <div class="card-head">
+        <h2>Licence</h2>
+        <span id="licenseState" class="hint">Not checked</span>
+      </div>
+      <div class="row">
+        <input id="licenseKey" type="text" placeholder="LM-XXXXXXX-XXXXXX" autocomplete="off" spellcheck="false">
+        <button id="licenseSave" class="btn primary">Activate</button>
+      </div>
+      <p id="licenseNote" class="hint">Mail Alerts is included with Enterprise keys that have the <code>mailwatch</code> feature enabled.</p>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>Accounts</h2>
+        <span class="hint">One Outlook window per account</span>
+      </div>
+      <div class="row">
+        <input id="accountEmail" type="email" placeholder="name@outlook.com" autocomplete="off" spellcheck="false">
+        <button id="accountAdd" class="btn primary">Add account</button>
+      </div>
+      <ul id="accountList" class="list"></ul>
+      <p class="hint">Outlook stops rendering a window that is minimised or fully covered. Keep these windows visible on screen.</p>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>Telegram</h2>
+        <span id="telegramState" class="hint">Not configured</span>
+      </div>
+      <ol class="setup-steps">
+        <li>In Telegram, open <strong>@BotFather</strong> and send <code>/newbot</code>. Choose a name and a username, then copy the <strong>bot token</strong> it returns.</li>
+        <li>Open the bot you just created, press <strong>Start</strong>, and send it any message (for example <code>hi</code>).</li>
+        <li>Paste the token below and click <strong>Detect my user ID</strong>. The extension reads the ID from the message you just sent.</li>
+        <li>Click <strong>Send test</strong>. When the message arrives in Telegram, alerts are ready.</li>
+      </ol>
+
+      <div class="field-stack">
+        <label>Bot token
+          <input id="telegramToken" type="password" placeholder="123456789:AA…" autocomplete="off">
+        </label>
+        <label>Your Telegram user ID
+          <span class="field-row">
+            <input id="telegramChat" type="text" placeholder="Detected automatically, or paste your numeric ID" autocomplete="off">
+            <button type="button" id="telegramDetect" class="btn small">Detect my user ID</button>
+          </span>
+        </label>
+      </div>
+
+      <p class="hint">Each person uses their own bot. The token and user ID stay in this browser profile and are never sent to Lead Machine's servers.</p>
+      <details class="advanced">
+        <summary>Advanced</summary>
+        <label>API base
+          <input id="telegramBase" type="text" placeholder="https://api.telegram.org">
+        </label>
+        <label>Lead Machine ingest URL
+          <input id="ingestUrl" type="text" placeholder="http://localhost:3333/api/mailwatch/ingest">
+        </label>
+      </details>
+      <div class="row end">
+        <span id="telegramNote" class="hint"></span>
+        <button id="telegramSave" class="btn">Save</button>
+        <button id="telegramTest" class="btn primary">Send test</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>Rules</h2>
+        <span class="hint">Match subject, sender or preview</span>
+      </div>
+      <ul id="ruleList" class="list"></ul>
+
+      <form id="ruleForm" class="rule-form">
+        <input type="hidden" id="ruleId">
+        <div class="grid2">
+          <label>Name
+            <input id="ruleName" type="text" placeholder="Funding" required>
+          </label>
+          <label>Match
+            <select id="ruleMode">
+              <option value="any">Any keyword</option>
+              <option value="all">All keywords</option>
+            </select>
+          </label>
+        </div>
+        <label>Keywords (one per line)
+          <textarea id="ruleKeywords" rows="3" placeholder="funding received&#10;invoice payment"></textarea>
+        </label>
+        <div class="grid2">
+          <label>Folders
+            <span id="ruleFolders" class="checks"></span>
+          </label>
+          <label>Cooldown (seconds)
+            <input id="ruleCooldown" type="number" min="0" step="10" value="60">
+          </label>
+        </div>
+        <label>Only these accounts (leave empty for all)
+          <span id="ruleAccounts" class="checks"></span>
+        </label>
+        <div class="row end">
+          <button type="button" id="ruleReset" class="btn ghost">Clear</button>
+          <button type="submit" class="btn primary" id="ruleSave">Save rule</button>
+        </div>
+      </form>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>Activity</h2>
+        <button id="alertsClear" class="btn ghost small">Clear</button>
+      </div>
+      <ul id="alertList" class="list activity"></ul>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>Health</h2>
+        <span id="healthState" class="hint"></span>
+      </div>
+      <div class="grid2">
+        <label>Pause alert after (minutes)
+          <input id="deadmanMinutes" type="number" min="1" step="1" value="5">
+        </label>
+        <label>Keep Outlook windows open
+          <span class="inline-check"><input id="openWindows" type="checkbox"> Reopen closed windows automatically</span>
+        </label>
+      </div>
+      <ul id="healthList" class="list"></ul>
+      <div class="row end">
+        <span id="pendingCount" class="hint"></span>
+        <button id="healthSave" class="btn">Save</button>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <span>Lead Machine Mail Alerts v1.0.0</span>
+    <span id="saveState"></span>
+  </footer>
+
+  <script src="options.js"></script>
+</body>
+</html>

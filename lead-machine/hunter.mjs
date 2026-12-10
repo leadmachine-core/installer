@@ -1,11 +1,32 @@
 import Database from 'better-sqlite3';
 import path from 'path';
 import fs from 'fs';
+import dns from 'dns';
 import { fileURLToPath } from 'url';
 import { checkWebsite } from './reachability.mjs';
 import { applyPerformancePragmas } from './db_migration.mjs';
 
+// Puppeteer + the stealth plugin take ~150ms to evaluate at import time. The
+// dashboard does not need them until a hunt actually starts, so load them
+// lazily on the first browser launch.
+let puppeteer = null;
+async function getPuppeteer() {
+  if (!puppeteer) {
+    const [{ default: pptr }, { default: StealthPlugin }] = await Promise.all([
+      import('puppeteer-extra'),
+      import('puppeteer-extra-plugin-stealth'),
+    ]);
+    pptr.use(StealthPlugin());
+    puppeteer = pptr;
+  }
+  return puppeteer;
+}
+
 import { getDbPath } from './paths.mjs';
+
+try {
+  dns.setDefaultResultOrder('ipv4first');
+} catch (_) {}
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const getDatabasePath = () => getDbPath();
@@ -558,11 +579,232 @@ export async function fetchGoogleMapsPlaces(query, offset = 0, options = {}) {
 }
 
 // ==========================================================================
+// Organic Web Search Engine & Directory Extraction Helpers
+// ==========================================================================
+export const STEALTH_LAUNCH_ARGS = [
+  '--no-sandbox',
+  '--disable-setuid-sandbox',
+  '--disable-dev-shm-usage',
+  '--disable-gpu',
+  '--ignore-certificate-errors',
+  '--disable-blink-features=AutomationControlled',
+  '--dns-result-order=ipv4first',
+  '--no-first-run',
+  '--no-default-browser-check',
+  '--disable-background-networking',
+  '--window-size=1366,768'
+];
+
+export function findChromeExecutable() {
+  const isWin = process.platform === 'win32';
+  const isMac = process.platform === 'darwin';
+
+  if (isWin) {
+    const winPaths = [
+      process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'Google\\Chrome\\Application\\chrome.exe') : null,
+      'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+      'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+      'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+      'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+      process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'Microsoft\\Edge\\Application\\msedge.exe') : null
+    ];
+    for (const p of winPaths) {
+      if (p && fs.existsSync(p)) return p;
+    }
+  } else if (isMac) {
+    const macPaths = [
+      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+      '/Users/macbookair/.cache/puppeteer/chrome/mac_arm-148.0.7778.97/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing'
+    ];
+    for (const p of macPaths) {
+      if (fs.existsSync(p)) return p;
+    }
+  }
+
+  try {
+    const home = process.env.HOME || process.env.USERPROFILE;
+    if (home) {
+      const cacheDir = path.join(home, '.cache', 'puppeteer', 'chrome');
+      if (fs.existsSync(cacheDir)) {
+        const subdirs = fs.readdirSync(cacheDir);
+        for (const sub of subdirs) {
+          if (isWin) {
+            const exe = path.join(cacheDir, sub, 'chrome-win64', 'chrome.exe');
+            if (fs.existsSync(exe)) return exe;
+          } else if (isMac) {
+            const app = path.join(cacheDir, sub, 'chrome-mac-arm64', 'Google Chrome for Testing.app', 'Contents', 'MacOS', 'Google Chrome for Testing');
+            if (fs.existsSync(app)) return app;
+          }
+        }
+      }
+    }
+  } catch (_) {}
+
+  return undefined;
+}
+
+export const DIRECTORY_DOMAINS = new Set([
+  'yelp.com', 'yellowpages.com', 'superpages.com', 'whitepages.com',
+  'manta.com', 'bbb.org', 'angis.com', 'angi.com', 'mapquest.com',
+  'linkedin.com', 'facebook.com', 'instagram.com', 'twitter.com', 'x.com',
+  'youtube.com', 'pinterest.com', 'tiktok.com',
+  'wikipedia.org', 'wikidata.org',
+  'thomasnet.com', 'dnb.com', 'zoominfo.com', 'bloomberg.com',
+  'indeed.com', 'glassdoor.com', 'zippia.com', 'salary.com',
+  'tripadvisor.com', 'bizapedia.com', 'opencorporates.com',
+  'reddit.com', 'quora.com', 'clutch.co', 'upcity.com', 'goodfirms.co',
+  'dexknows.com', 'citysearch.com', 'merchantcircle.com', 'chamberofcommerce.com',
+  'kompass.com', 'europages.com', 'corrugatedboxcompanies.com', 'corrugatedboxsuppliers.com'
+]);
+
+export function isDirectoryUrl(urlString) {
+  try {
+    const parsed = new URL(urlString);
+    const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
+    for (const d of DIRECTORY_DOMAINS) {
+      if (host === d || host.endsWith('.' + d)) return true;
+    }
+    if (host.endsWith('.gov') || host.endsWith('.edu') || host.endsWith('.mil')) return true;
+    if (host.includes('directory') || host.includes('yellowpages') || host.includes('whitepages')) return true;
+    return false;
+  } catch (_) {
+    return true;
+  }
+}
+
+export function decodeBingUrl(href) {
+  if (!href) return '';
+  const match = href.match(/[?&]u=a1([^&]+)/);
+  if (!match) return href;
+  try {
+    let b64 = match[1];
+    while (b64.length % 4 !== 0) b64 += '=';
+    return Buffer.from(b64, 'base64').toString('utf8');
+  } catch (_) {
+    return href;
+  }
+}
+
+export function cleanCompanyName(title, urlString = '') {
+  if (!title) return '';
+  let clean = title
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const parts = clean.split(/\s*[\-\|\—\–\•\:]\s*/).map(p => p.trim()).filter(Boolean);
+
+  if (parts.length > 1) {
+    const genericPhrases = [
+      'contact us', 'contact', 'home', 'about us', 'about', 'services', 'service',
+      'official site', 'official website', 'get quotes', 'welcome to', 'homepage',
+      'near me', 'best', 'top', 'area served', 'areas served'
+    ];
+
+    const scorePart = (part) => {
+      const lower = part.toLowerCase();
+      let score = 0;
+      if (genericPhrases.some(gp => lower === gp || lower.startsWith(gp) || lower.endsWith(gp))) score -= 60;
+      if (lower.includes('contact us') || lower.includes('contact')) score -= 40;
+      if (lower.includes('get quotes') || lower.includes('verified') || lower.includes('reviews')) score -= 50;
+      if (/\b(in|near|around)\b/i.test(part) || /,\s*[A-Z]{2}\b/.test(part)) score -= 25;
+      if (/\b(supplier|manufacturer|contractor|fabricator|custom manufacturing|solutions)\b/i.test(part) && !/\b(inc|llc|corp|co|ltd)\b/i.test(part)) score -= 15;
+      if (/\b(inc|llc|corp|corporation|co|company|ltd|mfg|group|tool|works|industries|packaging|box)\b/i.test(part)) score += 30;
+      if (lower.length >= 3 && lower.length <= 35) score += 15;
+      return score;
+    };
+
+    let bestPart = parts[0];
+    let bestScore = scorePart(parts[0]);
+
+    for (let i = 1; i < parts.length; i++) {
+      const sc = scorePart(parts[i]);
+      if (sc > bestScore) {
+        bestScore = sc;
+        bestPart = parts[i];
+      }
+    }
+    clean = bestPart;
+  }
+
+  clean = clean.replace(/\.{2,}$/, '').replace(/^[\s\-–—:|]+|[\s\-–—:|]+$/g, '').trim();
+
+  if (!clean || clean.length < 2 || clean.length > 60) {
+    try {
+      const u = new URL(urlString);
+      const host = u.hostname.toLowerCase().replace(/^www\./, '').split('.')[0];
+      clean = host.charAt(0).toUpperCase() + host.slice(1);
+    } catch (_) {}
+  }
+  return clean;
+}
+
+export async function fetchOrganicWebPlaces(query, options = {}) {
+  const page = options.page;
+  if (!page) {
+    throw new Error('Puppeteer page instance is required for organic web search.');
+  }
+
+  const searchQuery = query.toLowerCase().includes('contact') ? query : `${query} contact`;
+  const url = `https://www.bing.com/search?q=${encodeURIComponent(searchQuery)}`;
+
+  await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 15000 });
+
+  const rawResults = await page.evaluate(() => {
+    const items = [];
+    document.querySelectorAll('li.b_algo').forEach(li => {
+      const h2 = li.querySelector('h2');
+      const a = h2 ? h2.querySelector('a') : null;
+      if (a && a.href) {
+        items.push({
+          title: a.textContent.trim(),
+          rawUrl: a.href
+        });
+      }
+    });
+    return items;
+  });
+
+  const results = [];
+  const seenUrls = new Set();
+
+  for (const item of rawResults) {
+    const actualUrl = decodeBingUrl(item.rawUrl);
+    if (!actualUrl || !actualUrl.startsWith('http')) continue;
+    if (isDirectoryUrl(actualUrl)) continue;
+
+    let normalized = actualUrl.toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').split('/')[0].split('?')[0];
+    if (seenUrls.has(normalized)) continue;
+    seenUrls.add(normalized);
+
+    const company = cleanCompanyName(item.title, actualUrl);
+    if (!company) continue;
+
+    results.push({
+      name: company,
+      website: actualUrl,
+      phone: '',
+      categories: [options.baseQuery || 'B2B Business'],
+      mainCategory: options.baseQuery || 'B2B Business',
+      address: options.location || '',
+      source: 'web'
+    });
+  }
+
+  return results;
+}
+
+// ==========================================================================
 // Lead Hunter Orchestrator (Multi-Task Dynamic Grid Engine)
 // ==========================================================================
 export class LeadHunter {
   constructor() {
     this.status = 'idle'; // idle, running, completed, stopped, error
+    this.source = 'maps'; // maps, web, hybrid
     this.targetLimit = 1000;
     this.discoveredCount = 0;
     this.reachableCount = 0;
@@ -589,6 +831,7 @@ export class LeadHunter {
 
     return {
       status: this.status,
+      source: this.source,
       limit: this.targetLimit,
       discovered: this.discoveredCount,
       reachable: this.reachableCount,
@@ -804,12 +1047,13 @@ export class LeadHunter {
     return this.generateTierTasks({ tier: 1, ...opts });
   }
 
-  async startHunting({ query = 'Manufacturing', state = 'Illinois', city = '', limit = 1000, onEvent = null }) {
+  async startHunting({ query = 'Manufacturing', state = 'Illinois', city = '', source = 'maps', limit = 1000, onEvent = null }) {
     if (this.status === 'running') {
       throw new Error('A lead hunting session is already currently active.');
     }
 
     this.status = 'running';
+    this.source = (source === 'web' || source === 'hybrid') ? source : 'maps';
     this.abortRequested = false;
     this.discoveredCount = 0;
     this.reachableCount = 0;
@@ -836,6 +1080,7 @@ export class LeadHunter {
       query,
       state,
       city,
+      source: this.source,
       tier: this.currentTier,
       tierName: this.currentTierName,
       limit: this.targetLimit,
@@ -852,6 +1097,34 @@ export class LeadHunter {
       this.errorMessage = 'Database connection failed: ' + e.message;
       emit('hunter_error', { error: this.errorMessage });
       throw new Error(this.errorMessage);
+    }
+
+    let webBrowser = null;
+    let webPage = null;
+
+    if (this.source === 'web' || this.source === 'hybrid') {
+      try {
+        const chromePath = findChromeExecutable();
+        const pptr = await getPuppeteer();
+        webBrowser = await pptr.launch({
+          headless: 'new',
+          executablePath: chromePath,
+          args: STEALTH_LAUNCH_ARGS
+        });
+        webPage = await webBrowser.newPage();
+      } catch (browserErr) {
+        console.warn('[Lead Hunter] Headless browser launch warning:', browserErr.message);
+        if (this.source === 'web') {
+          this.status = 'error';
+          this.errorMessage = 'Could not launch browser for organic web search: ' + browserErr.message;
+          emit('hunter_error', { error: this.errorMessage });
+          if (db) {
+            try { db.close(); } catch (_) {}
+          }
+          throw new Error(this.errorMessage);
+        }
+        console.warn('[Lead Hunter] Hybrid mode falling back to Google Maps.');
+      }
     }
 
     // Exact domain boundary & company name match (prevents false-positive substring collisions)
@@ -889,22 +1162,54 @@ export class LeadHunter {
           totalTasks: this.tasks.length,
           tier: task.tier || this.currentTier,
           tierName: task.tierName || this.currentTierName,
+          source: this.source,
           task
         });
 
         let consecutiveEmptyBatches = 0;
         let taskLeadsCount = 0;
 
+        // In web mode, 1 page per task. In maps or hybrid mode, up to 200 offset stepping
+        const maxOffset = this.source === 'web' ? 0 : 200;
+
         // Offset pagination stepping by 20: 0, 20, 40, 60... up to 200
-        for (let offset = 0; offset <= 200; offset += 20) {
+        for (let offset = 0; offset <= maxOffset; offset += 20) {
           if (this.reachableCount >= this.targetLimit || this.abortRequested) break;
 
           let rawPlaces = [];
-          try {
-            rawPlaces = await fetchGoogleMapsPlaces(task.query, offset);
-          } catch (fetchErr) {
-            console.warn(`[Lead Hunter] RPC fetch warning on ${task.query} offset ${offset}:`, fetchErr.message);
-            break;
+
+          // 1. Google Maps Places (if maps or hybrid mode)
+          if (this.source === 'maps' || this.source === 'hybrid') {
+            try {
+              const mapsResults = await fetchGoogleMapsPlaces(task.query, offset);
+              if (Array.isArray(mapsResults)) {
+                for (const p of mapsResults) {
+                  p.source = 'maps';
+                  rawPlaces.push(p);
+                }
+              }
+            } catch (fetchErr) {
+              console.warn(`[Lead Hunter] Google Maps RPC warning on ${task.query} offset ${offset}:`, fetchErr.message);
+            }
+          }
+
+          // 2. Organic Web Search (if web mode, or offset 0 in hybrid mode)
+          if ((this.source === 'web' || this.source === 'hybrid') && offset === 0 && webPage) {
+            try {
+              const webResults = await fetchOrganicWebPlaces(task.query, {
+                baseQuery: task.baseQuery,
+                location: task.city ? `${task.city}, ${task.state}` : task.state,
+                page: webPage
+              });
+              if (Array.isArray(webResults)) {
+                for (const wp of webResults) {
+                  wp.source = 'web';
+                  rawPlaces.push(wp);
+                }
+              }
+            } catch (webErr) {
+              console.warn(`[Lead Hunter] Organic Web warning on ${task.query}:`, webErr.message);
+            }
           }
 
           if (!rawPlaces || rawPlaces.length === 0) {
@@ -1006,6 +1311,7 @@ export class LeadHunter {
               // Verified reachable: insert into database
               try {
                 const leadCountry = task.country || (EUROPE_CITIES[task.state] ? task.state : 'United States');
+                const sourceLabel = item.source === 'web' ? 'Organic Web' : 'Google Maps';
                 const info = insertLeadStmt.run(
                   item.name,
                   cleanUrl,
@@ -1014,7 +1320,7 @@ export class LeadHunter {
                   leadCountry,
                   item.phone || '',
                   '', // email
-                  `Google Maps Hunter: ${task.query}`,
+                  `${sourceLabel} Hunter: ${task.query}`,
                   '', // contact_person
                 );
 
@@ -1024,11 +1330,13 @@ export class LeadHunter {
                 const leadEntry = {
                   id: info.lastInsertRowid,
                   name: item.name,
+                  company: item.name,
                   website: cleanUrl,
                   phone: item.phone || '',
                   city: task.city || state,
                   state: task.state || state,
                   country: leadCountry,
+                  source: item.source || 'maps',
                   verified: true,
                   timestamp: new Date().toISOString()
                 };
@@ -1138,6 +1446,12 @@ export class LeadHunter {
       emit('hunter_error', { error: err.message });
       console.error('[Lead Hunter] Multi-task error:', err);
     } finally {
+      if (webPage) {
+        try { await webPage.close(); } catch (_) {}
+      }
+      if (webBrowser) {
+        try { await webBrowser.close(); } catch (_) {}
+      }
       if (db) {
         try {
           db.pragma('wal_checkpoint(PASSIVE)');

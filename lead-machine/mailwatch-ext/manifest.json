@@ -1,0 +1,31 @@
+{
+  "manifest_version": 3,
+  "name": "Lead Machine Mail Alerts",
+  "version": "1.0.0",
+  "description": "Watches your Outlook inbox for keywords and sends Telegram alerts.",
+  "permissions": ["storage", "alarms", "windows", "tabs"],
+  "host_permissions": [
+    "https://outlook.live.com/*",
+    "https://outlook.office.com/*",
+    "https://api.telegram.org/*",
+    "https://raw.githubusercontent.com/*",
+    "http://localhost/*",
+    "http://127.0.0.1/*"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://outlook.live.com/*", "https://outlook.office.com/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle",
+      "all_frames": false
+    }
+  ],
+  "options_page": "options.html",
+  "action": {
+    "default_title": "Lead Machine Mail Alerts"
+  }
+}
