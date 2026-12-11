@@ -28,7 +28,7 @@ $APP_NAME = "Lead Machine"
 $APP_VERSION = "2.6.0"
 $TARGET_DIR = $TargetDir
 $REPO_URL = "https://github.com/$Repo"
-$ZIP_URL = "https://raw.githubusercontent.com/leadmachine-core/installer/main/leadmachine-2.6.1.zip"
+$ZIP_URL = "https://raw.githubusercontent.com/leadmachine-core/installer/main/leadmachine-2.6.2.zip"
 $API_ZIP_URL = "https://api.github.com/repos/$Repo/zipball/$Branch"
 
 Clear-Host

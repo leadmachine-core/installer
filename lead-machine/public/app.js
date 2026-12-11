@@ -1050,7 +1050,7 @@ function showAuthGate(keyMask, error = null, status = 'unactivated') {
     }
   } else if (status === 'lease_expired') {
     if (authGateTitle) authGateTitle.textContent = 'Offline Lease Expired';
-    if (authGateSubtitle) authGateSubtitle.textContent = '48-hour offline limit reached. Connect to the internet to re-verify your license.';
+    if (authGateSubtitle) authGateSubtitle.textContent = '7-day offline limit reached. Connect to the internet to re-verify your license.';
     if (authFeedback) {
       authFeedback.className = 'auth-feedback error';
       authFeedback.textContent = error || 'Offline validation lease expired.';

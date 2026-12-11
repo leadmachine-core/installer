@@ -260,10 +260,10 @@ export function getAuthStatus() {
     }
   }
 
-  // 3. Offline Lease / Maximum Offline TTL check (48 hours)
+  // 3. Offline Lease / Maximum Offline TTL check (7 days)
   if (lic.lastVerified) {
     const lastVerTime = new Date(lic.lastVerified).getTime();
-    const maxOfflineMs = 48 * 60 * 60 * 1000; // 48h lease
+    const maxOfflineMs = 7 * 24 * 60 * 60 * 1000; // 7-day lease
     if (!isNaN(lastVerTime) && Date.now() - lastVerTime > maxOfflineMs) {
       return {
         authenticated: false,
@@ -271,7 +271,7 @@ export function getAuthStatus() {
         keyMask: lic.keyMask,
         tier: lic.tier || 'Enterprise',
         status: 'lease_expired',
-        error: 'Offline license lease expired (48h max). Please connect to the internet to re-validate your license.',
+        error: 'Offline license lease expired (7 days max). Please connect to the internet to re-validate your license.',
         limits: null
       };
     }
