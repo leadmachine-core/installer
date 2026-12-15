@@ -10,6 +10,9 @@ const exportDir = path.resolve(rootDir, 'LeadMachine');
 const zipFile = path.resolve(rootDir, 'LeadMachine.zip');
 const altZipFile = path.resolve(rootDir, 'lead-machine.zip');
 const installerZipFile = path.resolve(rootDir, 'leadmachine.zip');
+const rootPkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
+const releaseVersion = rootPkg.version || '2.6.3';
+const versionedZipFile = path.resolve(rootDir, `leadmachine-${releaseVersion}.zip`);
 
 console.log('======================================================================');
 console.log('📦 PACKAGING LEAD MACHINE — PRODUCTION STANDALONE RELEASE');
@@ -41,6 +44,8 @@ const lmFilesToCopy = [
   'resource_governor.mjs',
   'worker.mjs',
   'reachability.mjs',
+  'fastlane.mjs',
+  'signals.mjs',
   'hunter.mjs',
   'extractor_sync.mjs',
   'auth.mjs',
@@ -109,7 +114,7 @@ for (const f of launchers) {
 // Write streamlined, bloat-free package.json (fast npm install)
 const cleanPkg = {
   name: 'lead-machine',
-  version: '2.6.2',
+  version: releaseVersion,
   private: true,
   type: 'module',
   dependencies: {
@@ -196,6 +201,7 @@ try {
   execSync(`cd "${exportDir}" && zip -r "${zipFile}" . > /dev/null 2>&1`);
   fs.copyFileSync(zipFile, altZipFile);
   fs.copyFileSync(zipFile, installerZipFile);
+  fs.copyFileSync(zipFile, versionedZipFile);
 } catch (err) {
   console.error('Error creating ZIP:', err.message);
 }
@@ -207,5 +213,6 @@ console.log('\n=================================================================
 console.log('🎉 STANDALONE RELEASE READY!');
 console.log(`📦 File: ${zipFile} (${sizeKb} KB)`);
 console.log(`📦 Alt : ${altZipFile}`);
+console.log(`📦 Ver : ${versionedZipFile}`);
 console.log(`🔒 Verification: 0 personal leads included. Personal data is 100% private.`);
 console.log('======================================================================\n');

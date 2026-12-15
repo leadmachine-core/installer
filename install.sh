@@ -10,7 +10,7 @@
 set -e
 
 APP_NAME="Lead Machine"
-APP_VERSION="2.6.0"
+APP_VERSION="2.6.3"
 INSTALL_DIR="${HOME}/.leadmachine"
 
 echo "======================================================================"
@@ -47,7 +47,7 @@ else
   echo "[1/4] Fetching latest archive..."
   TMP_ZIP="/tmp/leadmachine_$$.zip"
   TMP_DIR="/tmp/leadmachine_extract_$$"
-  curl -fsSL "https://raw.githubusercontent.com/leadmachine-core/installer/main/leadmachine-2.6.2.zip" -o "$TMP_ZIP" || curl -fsSL "https://github.com/leadmachine-core/installer/archive/refs/heads/main.zip" -o "$TMP_ZIP" || true
+  curl -fsSL "https://raw.githubusercontent.com/leadmachine-core/installer/main/leadmachine-2.6.3.zip" -o "$TMP_ZIP" || curl -fsSL "https://github.com/leadmachine-core/installer/archive/refs/heads/main.zip" -o "$TMP_ZIP" || true
   if [ -f "$TMP_ZIP" ]; then
     unzip -q -o "$TMP_ZIP" -d "$TMP_DIR"
     cp -R "$TMP_DIR"/*/* "${INSTALL_DIR}/"

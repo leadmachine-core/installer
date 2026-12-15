@@ -34,7 +34,7 @@ export async function checkWebsite(website, timeout = TIMEOUT_MS) {
     return { ok: false, reachable: false, reason, isDefinitiveDead: false };
   }
 
-  const tryUrl = (url) => new Promise((resolve) => {
+  const tryUrl = (url, retries = 1) => new Promise((resolve) => {
     const client = url.startsWith('https') ? https : http;
     let settled = false;
 
@@ -84,7 +84,11 @@ export async function checkWebsite(website, timeout = TIMEOUT_MS) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve({ ok: false, reachable: false, reason: err.code || err.message, isDefinitiveDead: false });
+      const code = err.code || err.message;
+      if (retries > 0 && /ECONNRESET|EPIPE|ECONNABORTED|EPROTO|EAI_AGAIN/.test(String(code))) {
+        return setTimeout(() => tryUrl(url, retries - 1).then(resolve), 150);
+      }
+      resolve({ ok: false, reachable: false, reason: code, isDefinitiveDead: false });
     });
 
     req.end();

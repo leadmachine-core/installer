@@ -55,6 +55,8 @@ $requiredCoreFiles = @(
     "lead-machine\worker.mjs",
     "lead-machine\extractor_sync.mjs",
     "lead-machine\reachability.mjs",
+    "lead-machine\fastlane.mjs",
+    "lead-machine\signals.mjs",
     "lead-machine\url_importer.mjs",
     "lead-machine\public\index.html",
     "lead-machine\public\style.css",

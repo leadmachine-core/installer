@@ -498,8 +498,8 @@ export class CampaignOrchestrator extends EventEmitter {
             });
             this.activeChildren.add(child);
 
-            // Hard watchdog: 75s per lead + 30s buffer, min 120s
-            const timeoutMs = Math.max(120000, batch.length * 75000 + 30000);
+            // Hard watchdog: 90s per lead + 30s buffer, min 120s
+            const timeoutMs = Math.max(120000, batch.length * 90000 + 30000);
             watchdog = setTimeout(() => {
               console.warn(`[Orchestrator] Worker ${workerId} timed out after ${timeoutMs / 1000}s. Terminating process tree...`);
               try {

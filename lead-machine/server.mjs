@@ -1229,6 +1229,8 @@ const server = http.createServer(async (req, res) => {
         { remote: `${baseUrl}/lead-machine/worker.mjs${cacheBust}`, local: path.join(__dirname, 'worker.mjs') },
         { remote: `${baseUrl}/lead-machine/extractor_sync.mjs${cacheBust}`, local: path.join(__dirname, 'extractor_sync.mjs') },
         { remote: `${baseUrl}/lead-machine/reachability.mjs${cacheBust}`, local: path.join(__dirname, 'reachability.mjs') },
+        { remote: `${baseUrl}/lead-machine/fastlane.mjs${cacheBust}`, local: path.join(__dirname, 'fastlane.mjs') },
+        { remote: `${baseUrl}/lead-machine/signals.mjs${cacheBust}`, local: path.join(__dirname, 'signals.mjs') },
         { remote: `${baseUrl}/lead-machine/url_importer.mjs${cacheBust}`, local: path.join(__dirname, 'url_importer.mjs') },
         { remote: `${baseUrl}/lead-machine/launch.ps1${cacheBust}`, local: path.join(__dirname, 'launch.ps1') },
         { remote: `${baseUrl}/lead-machine/public/index.html${cacheBust}`, local: path.join(__dirname, 'public', 'index.html') },
