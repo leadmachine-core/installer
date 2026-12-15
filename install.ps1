@@ -25,10 +25,10 @@ try {
 }
 
 $APP_NAME = "Lead Machine"
-$APP_VERSION = "2.6.3"
+$APP_VERSION = "2.6.4"
 $TARGET_DIR = $TargetDir
 $REPO_URL = "https://github.com/$Repo"
-$ZIP_URL = "https://raw.githubusercontent.com/leadmachine-core/installer/main/leadmachine-2.6.3.zip"
+$ZIP_URL = "https://raw.githubusercontent.com/leadmachine-core/installer/main/leadmachine-2.6.4.zip"
 $API_ZIP_URL = "https://api.github.com/repos/$Repo/zipball/$Branch"
 
 Clear-Host
@@ -265,12 +265,17 @@ if ($tempConfigBackup -and (Test-Path $tempConfigBackup)) {
         $newCfgPath = Join-Path $TARGET_DIR "lead-machine\config.json"
         if (Test-Path $newCfgPath) {
             $newCfg = Get-Content -Raw -Path $newCfgPath | ConvertFrom-Json
-            # Preserve user profile
-            if ($oldCfg.profile) { $newCfg.profile = $oldCfg.profile }
+            # Preserve the user's identity and license exactly as saved. The
+            # installer must update binaries only, never the corporate profile.
+            if ($oldCfg.sender) { $newCfg | Add-Member -NotePropertyName sender -NotePropertyValue $oldCfg.sender -Force }
+            if ($oldCfg.profile) { $newCfg | Add-Member -NotePropertyName profile -NotePropertyValue $oldCfg.profile -Force }
+            if ($oldCfg.license) { $newCfg | Add-Member -NotePropertyName license -NotePropertyValue $oldCfg.license -Force }
             if ($oldCfg.settings) {
-                # Preserve settings but ensure version is updated
-                $oldCfg.settings.version = $APP_VERSION
-                $newCfg.settings = $oldCfg.settings
+                if (-not $newCfg.settings) { $newCfg | Add-Member -NotePropertyName settings -NotePropertyValue ([pscustomobject]@{}) -Force }
+                foreach ($prop in $oldCfg.settings.PSObject.Properties) {
+                    $newCfg.settings | Add-Member -NotePropertyName $prop.Name -NotePropertyValue $prop.Value -Force
+                }
+                $newCfg.settings.version = $APP_VERSION
             }
             $newCfg | ConvertTo-Json -Depth 10 | Set-Content -Path $newCfgPath -Encoding UTF8
         } else {
